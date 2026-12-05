@@ -4,6 +4,15 @@ import MacHandsfreeCore
 #if os(macOS)
   import EventKit
 
+  /// Replacing time alerts must not erase geofences or custom alarm actions.
+  func replacingTimeDisplayAlarms(_ existing: [EKAlarm]?, with requested: [EKAlarm]) -> [EKAlarm] {
+    (existing ?? []).filter { alarm in
+      alarm.type.rawValue != EKAlarmType.display.rawValue
+        || alarm.proximity.rawValue != EKAlarmProximity.none.rawValue
+        || alarm.structuredLocation != nil
+    } + requested
+  }
+
   /// Shared field projection only. Callers retain their own identity/refresh/error checks.
   func eventKitSourceJSON(_ source: EKSource) -> JSONValue {
     .object([

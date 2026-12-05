@@ -7,6 +7,8 @@ package enum SchemaLibrary {
   private static let path = JSONSchema.string(
     minLength: 1, maxLength: 8_192, format: "absolute-path")
   private static let dateTime = JSONSchema.string(format: "date-time")
+  private static let occurrenceStart = JSONSchema.string(format: "date-time",
+    description: "Copy occurrence_start from the exact event returned by list/search or a successful save. Supply it with event_id for occurrence-bearing records; event_occurrence_required means selection is needed even if recurring=false.")
   private static let allVisibleNotes = JSONSchema.boolean(
     description:
       "Set true only for an explicit request to use the full visible Notes scope. The JXA " +
@@ -67,6 +69,8 @@ package enum SchemaLibrary {
 
   static func schema(for id: String) -> JSONSchema {
     switch id {
+    case "executions.get":
+      return object(["idempotency_key": .string(minLength: 8, maxLength: 200)], required: ["idempotency_key"])
     case "version", "doctor", "calendar.calendars.list", "reminders.lists.list",
       "notes.accounts.list", "notes.selection.get", "mail.accounts.list",
       "mail.index.mailboxes.list",
@@ -128,7 +132,7 @@ package enum SchemaLibrary {
         ], required: ["bundle_id", "pid", "launch_date", "process_start_time", "window_id", "path"])
     case "calendar.calendars.get": return identifier("calendar_id")
     case "calendar.events.get":
-      return object(["event_id": idSchema(), "occurrence_start": dateTime], required: ["event_id"])
+      return object(["event_id": idSchema(), "occurrence_start": occurrenceStart], required: ["event_id"])
     case "calendar.events.list": return eventRange(query: false)
     case "calendar.events.search": return eventRange(query: true)
     case "calendar.events.create":
@@ -143,7 +147,8 @@ package enum SchemaLibrary {
             "not_supported", "busy", "free", "tentative", "unavailable",
           ]),
           "alarm_offsets_minutes": .array(
-            items: .integer(minimum: -525_600, maximum: 525_600), maxItems: 20),
+            items: .integer(minimum: -525_600, maximum: 525_600), maxItems: 20,
+            description: "Replaces time-based display alarms; geofences and custom actions are preserved. [] clears time-based display alarms."),
           "recurrence": recurrenceSchema(),
         ], required: ["calendar_id", "title", "start", "end"],
         description:
@@ -151,7 +156,7 @@ package enum SchemaLibrary {
     case "calendar.events.update":
       return object(
         [
-          "event_id": idSchema(), "occurrence_start": dateTime, "title": shortText, "start": eventBoundary,
+          "event_id": idSchema(), "occurrence_start": occurrenceStart, "title": shortText, "start": eventBoundary,
           "end": eventBoundary,
           "all_day": .boolean(
             description: "Set true for a whole-day event; date-only boundaries use the existing event time zone and exclusive end."),
@@ -162,7 +167,8 @@ package enum SchemaLibrary {
             "not_supported", "busy", "free", "tentative", "unavailable",
           ]),
           "alarm_offsets_minutes": .array(
-            items: .integer(minimum: -525_600, maximum: 525_600), maxItems: 20),
+            items: .integer(minimum: -525_600, maximum: 525_600), maxItems: 20,
+            description: "Replaces time-based display alarms; geofences and custom actions are preserved. [] clears time-based display alarms."),
           "recurrence": nullable(recurrenceSchema()),
           "recurrence_scope": .string(values: ["this", "future"]),
         ], required: ["event_id"],
@@ -171,14 +177,14 @@ package enum SchemaLibrary {
     case "calendar.events.delete":
       return object(
         [
-          "event_id": idSchema(), "occurrence_start": dateTime,
+          "event_id": idSchema(), "occurrence_start": occurrenceStart,
           "recurrence_scope": .string(values: ["this", "future"]),
         ],
         required: ["event_id"])
     case "calendar.events.move":
       return object(
         [
-          "event_id": idSchema(), "occurrence_start": dateTime, "calendar_id": idSchema(),
+          "event_id": idSchema(), "occurrence_start": occurrenceStart, "calendar_id": idSchema(),
           "recurrence_scope": .string(values: ["this", "future"]),
         ], required: ["event_id", "calendar_id"])
     case "calendar.availability.find":
@@ -629,6 +635,8 @@ package enum SchemaLibrary {
       "url": nullable(uri),
       "start": nullable(reminderDate),
       "due": nullable(reminderDate),
+      "time_zone": .string(minLength: 1, maxLength: 100,
+        description: "Time zone identifier for explicitly supplied start/due dates; defaults to the system zone. Requires start or due. Use UTC for an exact instant in a repeated DST hour. Existing omitted dates are preserved."),
       "alarm_dates": reminderAlarmDates,
       "recurrence": nullable(recurrenceSchema()),
       "priority": .integer(minimum: 0, maximum: 9),

@@ -421,7 +421,7 @@ actor CalendarService: CurrentStateValidatedCommandService {
         if let notes { event.notes = notes }
         if let url { event.url = url }
         if let availability { event.availability = availability }
-        if let alarms { event.alarms = alarms }
+        if let alarms { event.alarms = replacingTimeDisplayAlarms(event.alarms, with: alarms) }
         if let recurrence { event.recurrenceRules = recurrence }
       }
     }

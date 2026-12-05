@@ -179,18 +179,40 @@ package indirect enum JSONSchema: Sendable {
   }
 
   package static func parseRFC3339(_ value: String) -> Date? {
-    let pattern = #"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$"#
+    let pattern = #"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-9]{2})\z"#
     guard value.range(of: pattern, options: .regularExpression) != nil else { return nil }
-    let fractional = ISO8601DateFormatter()
-    fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    if let date = fractional.date(from: value) { return date }
-    let plain = ISO8601DateFormatter()
-    plain.formatOptions = [.withInternetDateTime]
-    return plain.date(from: value)
+    // ISO8601DateFormatter normalizes impossible dates/times and truncates submilliseconds.
+    // Validate the authored fields before computing the instant from its explicit offset.
+    let bytes = Array(value.utf8)
+    func number(_ start: Int, _ end: Int) -> Int {
+      bytes[start..<end].reduce(0) { $0 * 10 + Int($1 - 48) }
+    }
+    guard let day = parseDateOnly(String(value.prefix(10))) else { return nil }
+    let hour = number(11, 13), minute = number(14, 16), second = number(17, 19)
+    // Foundation Date does not represent leap seconds; never roll them into another minute.
+    guard hour < 24, minute < 60, second < 60 else { return nil }
+    let zoneStart = bytes.last == 90 ? bytes.count - 1 : bytes.count - 6
+    var offset = 0
+    if bytes[zoneStart] != 90 {
+      let zoneHour = number(zoneStart + 1, zoneStart + 3)
+      let zoneMinute = number(zoneStart + 4, zoneStart + 6)
+      guard zoneHour < 24, zoneMinute < 60 else { return nil }
+      offset = (zoneHour * 60 + zoneMinute) * 60 * (bytes[zoneStart] == 45 ? -1 : 1)
+    }
+    let fraction: Double
+    if bytes[19] == 46 {
+      guard let parsed = Double("0" + String(decoding: bytes[19..<zoneStart], as: UTF8.self)) else {
+        return nil
+      }
+      fraction = parsed
+    } else {
+      fraction = 0
+    }
+    return day.addingTimeInterval(Double(hour * 3600 + minute * 60 + second - offset) + fraction)
   }
 
   package static func parseDateOnly(_ value: String) -> Date? {
-    let pattern = #"^\d{4}-\d{2}-\d{2}$"#
+    let pattern = #"\A[0-9]{4}-[0-9]{2}-[0-9]{2}\z"#
     guard value.range(of: pattern, options: .regularExpression) != nil else { return nil }
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")

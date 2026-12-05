@@ -1,6 +1,12 @@
 extension CommandRegistry {
   static let canonicalCommands: [CommandSpec] = [
     CommandSpec(
+      id: "executions.get", path: ["executions", "get"],
+      summary: "Read a durable execution receipt by its original idempotency key without retrying the effect. Running or uncertain receipts require native readback.",
+      kind: .read, risk: .low, service: "core", permissions: [],
+      inputSchema: SchemaLibrary.schema(for: "executions.get")
+    ),
+    CommandSpec(
       id: "version", path: ["version"], summary: "Return product and schema versions.",
       kind: .read, risk: .low, service: "core", permissions: [],
       inputSchema: SchemaLibrary.schema(for: "version")

@@ -45,20 +45,49 @@ struct ReminderSnapshot: Sendable, Equatable {
   static func matchesSavedContent(
     requested: JSONValue, observed: JSONValue, allowImplicitStart: Bool
   ) throws -> Bool {
-    let expected = try comparableContent(requested)
+    try mismatchedSavedFields(requested: requested, observed: observed, allowImplicitStart: allowImplicitStart).isEmpty
+  }
+
+  static func mismatchedSavedFields(
+    requested: JSONValue, observed: JSONValue, allowImplicitStart: Bool
+  ) throws -> [String] {
+    var expected = try comparableContent(requested)
     var actual = try comparableContent(observed)
-    if allowImplicitStart, expected["start"] == .null,
-      expected["start_components"] == .null, expected["start_is_all_day"] == .null,
+    let expectedHasNoStart = expected["start"] == .null
+      && expected["start_components"] == .null && expected["start_is_all_day"] == .null
+    let expectedHasDueStart = expected["start"] != .null && expected["start"] == expected["due"]
+      && implicitStartMatchesDue(expected)
+    if allowImplicitStart, expectedHasNoStart || expectedHasDueStart,
       actual["due"] != nil, actual["due"] != .null,
       actual["start"] == actual["due"],
-      actual["start_components"] == actual["due_components"],
-      actual["start_is_all_day"] == actual["due_is_all_day"]
+      implicitStartMatchesDue(actual)
     {
+      // EventKit may synthesize the omitted start either before or during the committed save.
+      expected["start"] = .null
+      expected["start_components"] = .null
+      expected["start_is_all_day"] = .null
       actual["start"] = .null
       actual["start_components"] = .null
       actual["start_is_all_day"] = .null
     }
-    return expected == actual
+    return Set(expected.keys).union(actual.keys).filter { expected[$0] != actual[$0] }.sorted()
+  }
+
+  private static func implicitStartMatchesDue(_ content: [String: JSONValue]) -> Bool {
+    if content["start_components"] == content["due_components"],
+      content["start_is_all_day"] == content["due_is_all_day"] { return true }
+    // Observed on macOS: an all-day recurring due can synthesize a floating midnight start.
+    // Only omitted starts qualify; all other component fields must still match the due exactly.
+    guard content["due_is_all_day"] == .bool(true), content["start_is_all_day"] == .bool(false),
+      var start = content["start_components"]?.objectValue,
+      let due = content["due_components"]?.objectValue,
+      start["time_zone"] == .null, due["time_zone"] == .null
+    else { return false }
+    for field in ["hour", "minute", "second"] {
+      guard start[field] == .integer(0), due[field] == .null else { return false }
+      start[field] = .null
+    }
+    return start == due
   }
 
   private static func comparableContent(_ value: JSONValue) throws -> [String: JSONValue] {

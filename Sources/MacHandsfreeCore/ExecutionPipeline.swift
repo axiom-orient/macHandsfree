@@ -22,6 +22,15 @@ package struct ExecutionPipeline: Sendable {
       case .read:
         try validate(input, for: resolved.spec)
         try requireNotCancelled(outcomeUncertain: false)
+        if resolved.spec.id == "executions.get" {
+          guard let key = input["idempotency_key"]?.stringValue else {
+            throw AgentError.invalid("An idempotency key is required")
+          }
+          guard let receipt = try await state.executionReceipt(idempotencyKey: key) else {
+            throw AgentError(code: "execution_not_found", message: "No execution receipt exists for this idempotency key", exitCode: 2)
+          }
+          return .success(command: resolved.spec.id, data: .object(["receipt": receipt]))
+        }
         let result = try await executor.execute(command: resolved.spec, input: input)
         return .success(command: resolved.spec.id, data: result)
       case .plan:

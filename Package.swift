@@ -36,7 +36,7 @@ let package = Package(
     .library(name: "MacHandsfreeRuntime", targets: ["MacHandsfreeRuntime"])
   ],
   dependencies: [
-    .package(url: "https://github.com/swiftlang/swift-subprocess.git", exact: "1.0.0"),
+    .package(url: "https://github.com/swiftlang/swift-subprocess.git", exact: "1.0.2"),
     .package(url: "https://github.com/apple/swift-crypto.git", from: "3.0.0"),
     .package(
       url: "https://github.com/axiom-orient/swiftMcp.git",

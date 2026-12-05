@@ -136,6 +136,7 @@ actor RemindersService: CurrentStateValidatedCommandService {
       let store: EKEventStore
       let target: MutationTarget
       let snapshot: JSONValue
+      let timeZone: TimeZone
     }
   #endif
 
@@ -241,7 +242,7 @@ actor RemindersService: CurrentStateValidatedCommandService {
         let expectedObject = expected.objectValue,
         Set(expectedObject.keys) == Set(["version", "command", "target", "members", "due_time_zone"]),
         expected["target"]?.objectValue != nil,
-        expected["version"] == .integer(1), expected["command"]?.stringValue == command.id
+        expected["version"] == .integer(2), expected["command"]?.stringValue == command.id
       else {
         throw AgentError(code: "plan_preview_invalid", message: "The reviewed Reminders snapshot is missing or invalid", exitCode: 6)
       }
@@ -278,10 +279,11 @@ actor RemindersService: CurrentStateValidatedCommandService {
       command: String, object: [String: JSONValue]
     ) throws {
       guard command == "reminders.items.create" || command == "reminders.items.update" else { return }
+      let timeZone = try reminderTimeZone(object)
       func parsedDate(_ property: String) throws -> ReminderDateValue? {
         switch object[property] {
         case nil, .some(.null): return nil
-        case .some(.string(let value)): return try parseReminderDate(value, property: property)
+        case .some(.string(let value)): return try parseReminderDate(value, property: property, timeZone: timeZone)
         default:
           throw AgentError.invalid(
             "Reminder \(property) must be an RFC3339 date-time, YYYY-MM-DD date, or null")
@@ -319,12 +321,13 @@ actor RemindersService: CurrentStateValidatedCommandService {
       let generation = mutationGeneration
       // Each invocation owns its store; a concurrent operation cannot reset its native objects.
       let mutationStore = EKEventStore()
+      let timeZone = try reminderTimeZone(object)
       let target = try resolveMutationTarget(command.id, object: object, store: mutationStore)
       switch (command.id, target) {
       case ("reminders.items.create", .newItem):
-        _ = try ItemChanges(object)
+        _ = try ItemChanges(object, timeZone: timeZone)
       case ("reminders.items.update", .item(let reminder, nil)):
-        _ = try ItemChanges(object, current: reminder)
+        _ = try ItemChanges(object, current: reminder, timeZone: timeZone)
       default:
         break
       }
@@ -356,11 +359,11 @@ actor RemindersService: CurrentStateValidatedCommandService {
       }
       try requireMutationAdmission(generation: generation)
       let snapshot = try RemindersMutationSnapshot.bounded(.object([
-        "version": .integer(1), "command": .string(command.id), "target": before,
+        "version": .integer(2), "command": .string(command.id), "target": before,
         "members": members,
-        "due_time_zone": object["due"] == nil ? .null : .string(TimeZone.current.identifier),
+        "due_time_zone": object["due"] == nil && object["start"] == nil ? .null : .string(timeZone.identifier),
       ]))
-      return MutationContext(store: mutationStore, target: target, snapshot: snapshot)
+      return MutationContext(store: mutationStore, target: target, snapshot: snapshot, timeZone: timeZone)
     }
 
     private func resolveMutationTarget(_ command: String, object: [String: JSONValue], store: EKEventStore) throws -> MutationTarget {
@@ -529,13 +532,14 @@ actor RemindersService: CurrentStateValidatedCommandService {
       let requested = try reminderJSON(reminder)
       try store.save(reminder, commit: true)
       let observed = try savedReminderJSON(reminder, in: store)
-      guard try ReminderSnapshot.matchesSavedContent(
+      let mismatches = try ReminderSnapshot.mismatchedSavedFields(
         requested: requested, observed: observed, allowImplicitStart: allowImplicitStart)
-      else {
+      guard mismatches.isEmpty else {
         throw AgentError(
           code: "reminders_post_save_read_failed",
           message: "The observed reminder does not match the requested content",
-          details: ["reminder_id": .string(reminder.calendarItemIdentifier)], exitCode: 5)
+          details: ["reminder_id": .string(reminder.calendarItemIdentifier),
+            "changed_fields": .array(mismatches.map(JSONValue.string))], exitCode: 5)
       }
       return observed
     }
@@ -743,7 +747,7 @@ actor RemindersService: CurrentStateValidatedCommandService {
       let alarmDates: [EKAlarm]?
       let priority: Int?
 
-      init(_ object: [String: JSONValue], current: EKReminder? = nil) throws {
+      init(_ object: [String: JSONValue], current: EKReminder? = nil, timeZone: TimeZone) throws {
         title = object.optionalString("title")
         priority = object["priority"]?.intValue
         var recurrenceAnchor = reminderDateFromComponents(current?.dueDateComponents)
@@ -770,7 +774,7 @@ actor RemindersService: CurrentStateValidatedCommandService {
         case nil: start = nil
         case .some(.null): start = .some(nil)
         case .some(.string(let value)):
-          start = .some(try parseReminderDate(value, property: "start").components)
+          start = .some(try parseReminderDate(value, property: "start", timeZone: timeZone).components)
         default: throw AgentError.invalid("start must be an RFC3339 date-time, YYYY-MM-DD date, or null")
         }
         switch object["due"] {
@@ -779,7 +783,7 @@ actor RemindersService: CurrentStateValidatedCommandService {
           due = .some(nil)
           recurrenceAnchor = nil
         case .some(.string(let value)):
-          let parsed = try parseReminderDate(value, property: "due")
+          let parsed = try parseReminderDate(value, property: "due", timeZone: timeZone)
           due = .some(parsed.components)
           recurrenceAnchor = parsed.date
         default: throw AgentError.invalid("due must be an RFC3339 date-time, YYYY-MM-DD date, or null")
@@ -808,13 +812,7 @@ actor RemindersService: CurrentStateValidatedCommandService {
         if let start { reminder.startDateComponents = start }
         if let due { reminder.dueDateComponents = due }
         if let alarmDates {
-          // Replacing time alerts must not erase geofences or custom alarm actions.
-          let retained = (reminder.alarms ?? []).filter { alarm in
-            alarm.type.rawValue != EKAlarmType.display.rawValue
-              || alarm.proximity.rawValue != EKAlarmProximity.none.rawValue
-              || alarm.structuredLocation != nil
-          }
-          reminder.alarms = retained + alarmDates
+          reminder.alarms = replacingTimeDisplayAlarms(reminder.alarms, with: alarmDates)
         }
         if let recurrence { reminder.recurrenceRules = recurrence }
         if let priority { reminder.priority = priority }
@@ -852,7 +850,7 @@ actor RemindersService: CurrentStateValidatedCommandService {
         }
       case ("reminders.items.create", .newItem(let list)):
         let title = try object.requiredString("title")
-        let changes = try ItemChanges(object)
+        let changes = try ItemChanges(object, timeZone: context.timeZone)
         return try performMutationEffect {
           let reminder = EKReminder(eventStore: mutationStore)
           reminder.calendar = list
@@ -861,7 +859,7 @@ actor RemindersService: CurrentStateValidatedCommandService {
           return .object(["reminder": try saveReminderJSON(reminder, in: mutationStore, allowImplicitStart: object["start"] == nil)])
         }
       case ("reminders.items.update", .item(let reminder, nil)):
-        let changes = try ItemChanges(object, current: reminder)
+        let changes = try ItemChanges(object, current: reminder, timeZone: context.timeZone)
         return try performMutationEffect {
           changes.apply(to: reminder)
           return .object(["reminder": try saveReminderJSON(reminder, in: mutationStore, allowImplicitStart: object["start"] == nil)])

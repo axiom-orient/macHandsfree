@@ -96,6 +96,108 @@ struct ExecutionRecoveryTests {
     #expect(try executionRow(in: directory, key: key) == before)
   }
 
+  @Test(arguments: ["running", "succeeded", "failed", "uncertain"])
+  func receiptInspectionPreservesTheOriginalExecution(status: String) async throws {
+    let directory = try fixtureDirectory()
+    defer { removeFixture(directory) }
+    let state = try stateStore(in: directory)
+    let plan = try await state.createPlan(
+      command: "files.write", input: plannedInput(in: directory), preview: .object([:]), lifetime: 600)
+    let key = "receipt-fixture-" + status
+    _ = try await state.beginExecution(command: plan.command, planToken: plan.token, idempotencyKey: key)
+    let outcome = JSONValue.object(["written": .bool(true), "outcome_uncertain": .bool(true)])
+    if status == "succeeded" {
+      try await state.completeSuccess(idempotencyKey: key, result: outcome)
+    } else if status != "running" {
+      try await state.completeFailure(idempotencyKey: key, error: AgentError(
+        code: "fixture_failure", message: "Keep the original failure", outcomeUncertain: status == "uncertain"))
+    }
+    let before = try executionRow(in: directory, key: key)
+    let executor = RecordingExecutor(result: .null)
+    let lazy = LazyExecutionStateStore(directory: try StateDirectory(environment: ["MAC_HANDSFREE_STATE_DIR": directory.path]))
+    let pipeline = ExecutionPipeline(executor: executor, state: lazy)
+    let read = try CommandRegistry().resolve(arguments: ["executions", "get"])
+    let response = await pipeline.invoke(read, input: .object(["idempotency_key": .string(key)]))
+    try #require(response.ok)
+    let receipt = try #require(response.json["data"]?["receipt"])
+    #expect(receipt["status"] == .string(status))
+    #expect(receipt["command"] == .string(plan.command))
+    #expect(receipt["outcome_uncertain"] == .bool(status == "running" || status == "uncertain"))
+    #expect(receipt["result"] == (status == "succeeded" ? outcome : .null))
+    if status == "failed" || status == "uncertain" {
+      #expect(receipt["error"]?["code"] == .string("fixture_failure"))
+    }
+    #expect(try executionRow(in: directory, key: key) == before)
+    #expect(await executor.mutationCount == 0)
+    // Terminal failures and uncertain outcomes remain terminal after inspection.
+    if status == "failed" || status == "uncertain" {
+      await #expect(throws: AgentError.self) {
+        try await state.beginExecution(command: plan.command, planToken: plan.token, idempotencyKey: key)
+      }
+      #expect(try executionRow(in: directory, key: key) == before)
+    }
+  }
+
+  @Test func missingReceiptDoesNotInitializeState() async throws {
+    let directory = try fixtureDirectory()
+    defer { removeFixture(directory) }
+    let absent = directory.appending(path: "absent")
+    let state = LazyExecutionStateStore(directory: try StateDirectory(environment: ["MAC_HANDSFREE_STATE_DIR": absent.path]))
+    #expect(try await state.executionReceipt(idempotencyKey: "unknown-fixture") == nil)
+    #expect(!FileManager.default.fileExists(atPath: absent.path))
+  }
+
+  @Test func malformedReceiptCannotClaimSuccess() async throws {
+    let directory = try fixtureDirectory()
+    defer { removeFixture(directory) }
+    let state = try stateStore(in: directory)
+    let plan = try await state.createPlan(
+      command: "files.write", input: plannedInput(in: directory), preview: .object([:]), lifetime: 600)
+    let key = "malformed-receipt-fixture"
+    _ = try await state.beginExecution(command: plan.command, planToken: plan.token, idempotencyKey: key)
+    let database = try SQLiteDatabase(path: directory.appending(path: "state.sqlite3").path)
+    try database.execute("UPDATE executions SET status = 'succeeded' WHERE idempotency_key = ?", values: [.text(key)])
+    await #expect(throws: AgentError.self) { try await state.executionReceipt(idempotencyKey: key) }
+  }
+
+  @Test func simultaneousConnectionsCannotDispatchTheSamePlanTwice() async throws {
+    let directory = try fixtureDirectory()
+    defer { removeFixture(directory) }
+    let state = try stateStore(in: directory)
+    let other = try stateStore(in: directory)
+    let plan = try await state.createPlan(
+      command: "files.write", input: plannedInput(in: directory), preview: .object([:]), lifetime: 600)
+    let executor = RecordingExecutor(result: .object(["written": .bool(true)]))
+    let first = ExecutionPipeline(executor: executor, state: state)
+    let second = ExecutionPipeline(executor: executor, state: other)
+    let command = try CommandRegistry().resolve(arguments: ["files", "write", "execute"])
+    async let left = first.invoke(command, input: executionInput(plan: plan, key: "concurrent-fixture"))
+    async let right = second.invoke(command, input: executionInput(plan: plan, key: "concurrent-fixture"))
+    let responses = await [left, right]
+    #expect(responses.contains { $0.ok })
+    #expect(responses.allSatisfy { $0.ok || ($0.error?.code == "operation_in_progress" && $0.error?.outcomeUncertain == true) })
+    #expect(await executor.mutationCount == 1)
+  }
+
+  @Test func aKeyCannotBeReboundToDifferentInput() async throws {
+    let directory = try fixtureDirectory()
+    defer { removeFixture(directory) }
+    let state = try stateStore(in: directory)
+    let first = try await state.createPlan(
+      command: "files.write", input: plannedInput(in: directory), preview: .object([:]), lifetime: 600)
+    let second = try await state.createPlan(
+      command: "files.write", input: .object(["different": .bool(true)]), preview: .object([:]), lifetime: 600)
+    _ = try await state.beginExecution(command: first.command, planToken: first.token, idempotencyKey: "conflict-fixture")
+    let before = try executionRow(in: directory, key: "conflict-fixture")
+    do {
+      _ = try await state.beginExecution(command: second.command, planToken: second.token, idempotencyKey: "conflict-fixture")
+      Issue.record("An existing operation key must not bind new input")
+    } catch let error as AgentError {
+      #expect(error.code == "idempotency_conflict")
+    }
+    #expect(try executionRow(in: directory, key: "conflict-fixture") == before)
+  }
+
   private func fixtureDirectory() throws -> URL {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(

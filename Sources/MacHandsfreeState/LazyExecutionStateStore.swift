@@ -7,6 +7,11 @@ package actor LazyExecutionStateStore: ExecutionStateStore {
 
   package init(directory: StateDirectory) { self.directory = directory }
 
+  package func executionReceipt(idempotencyKey: String) async throws -> JSONValue? {
+    // Inspection must not initialize a database/secret or expire unused plans.
+    try SQLiteExecutionStateStore.readReceipt(in: directory, idempotencyKey: idempotencyKey)
+  }
+
   package func createPlan(
     command: String, input: JSONValue, preview: JSONValue, lifetime: TimeInterval
   ) async throws -> MutationPlan {

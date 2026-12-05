@@ -38,6 +38,7 @@ package enum BeginExecution: Sendable, Equatable {
 }
 
 package protocol ExecutionStateStore: Sendable {
+  func executionReceipt(idempotencyKey: String) async throws -> JSONValue?
   func createPlan(command: String, input: JSONValue, preview: JSONValue, lifetime: TimeInterval)
     async throws -> MutationPlan
   func discardPlan(token: String) async throws -> Bool

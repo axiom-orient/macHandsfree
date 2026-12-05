@@ -12,6 +12,56 @@ package actor SQLiteExecutionStateStore: ExecutionStateStore {
   private let database: SQLiteDatabase
   private let tokenCodec: PlanTokenCodec
 
+  package func executionReceipt(idempotencyKey: String) async throws -> JSONValue? {
+    try Self.receipt(in: database, idempotencyKey: idempotencyKey)
+  }
+
+  static func readReceipt(in directory: StateDirectory, idempotencyKey: String) throws -> JSONValue? {
+    guard try validateDirectory(directory.url, createIfMissing: false) else { return nil }
+    let path = directory.url.appending(path: "state.sqlite3").path
+    var info = stat()
+    if lstat(path, &info) != 0 {
+      if errno == ENOENT { return nil }
+      throw AgentError(code: "state_database_invalid", message: "Could not inspect execution state database", exitCode: 5)
+    }
+    try secureExistingDatabase(at: path)
+    let database = try SQLiteDatabase(path: path, readOnly: true)
+    return try receipt(in: database, idempotencyKey: idempotencyKey)
+  }
+
+  private static func receipt(in database: SQLiteDatabase, idempotencyKey: String) throws -> JSONValue? {
+    guard !idempotencyKey.isEmpty, idempotencyKey.utf8.count <= 200 else {
+      throw AgentError.invalid("Idempotency key is empty or too long")
+    }
+    guard let row = try database.query(
+      "SELECT command, input_hash, status, result_json, updated_at FROM executions WHERE idempotency_key = ?",
+      values: [.text(idempotencyKey)]).first else { return nil }
+    guard let record = StoredExecutionRecord(row: row), let status = record.status,
+      let updated = row["updated_at"]?.number, updated.isFinite
+    else {
+      throw AgentError(code: "execution_state_invalid", message: "The saved execution receipt is malformed", exitCode: 5)
+    }
+    let payload = try record.resultJSON.map { try JSONValue.parse(Data($0.utf8)) }
+    guard (status == .running && payload == nil) || (status != .running && payload != nil) else {
+      throw AgentError(code: "execution_state_invalid", message: "The saved execution receipt has no valid outcome", exitCode: 5)
+    }
+    if status == .failed || status == .uncertain {
+      guard payload?["code"]?.stringValue != nil, payload?["message"]?.stringValue != nil,
+        payload?["outcome_uncertain"]?.boolValue != nil
+      else {
+        throw AgentError(code: "execution_state_invalid", message: "The saved execution error is malformed", exitCode: 5)
+      }
+    }
+    return .object([
+      "idempotency_key": .string(idempotencyKey), "command": .string(record.command),
+      "input_hash": .string(record.inputHash), "status": .string(status.rawValue),
+      "updated_at": .string(ISO8601DateFormatter.agentString(from: Date(timeIntervalSince1970: updated))),
+      "outcome_uncertain": .bool(status == .running || status == .uncertain || (status == .failed && payload?["outcome_uncertain"]?.boolValue == true)),
+      "result": status == .succeeded ? (payload ?? .null) : .null,
+      "error": status == .failed || status == .uncertain ? (payload ?? .null) : .null,
+    ])
+  }
+
   package init(directory: StateDirectory) throws {
     try Self.prepareDirectory(directory.url)
     let (database, secret) = try StateInitializationLock.withLock(in: directory.url) {
@@ -224,8 +274,13 @@ package actor SQLiteExecutionStateStore: ExecutionStateStore {
   }
 
   private static func prepareDirectory(_ directory: URL) throws {
+    _ = try validateDirectory(directory, createIfMissing: true)
+  }
+
+  private static func validateDirectory(_ directory: URL, createIfMissing: Bool) throws -> Bool {
     var info = stat()
     if lstat(directory.path, &info) != 0, errno == ENOENT {
+      guard createIfMissing else { return false }
       try FileManager.default.createDirectory(
         at: directory, withIntermediateDirectories: true,
         attributes: [.posixPermissions: 0o700])
@@ -241,6 +296,7 @@ package actor SQLiteExecutionStateStore: ExecutionStateStore {
         code: "state_directory_invalid", message: "Execution state directory must have mode 0700",
         exitCode: 5)
     }
+    return true
   }
 
   private static func secureExistingDatabase(at path: String) throws {
