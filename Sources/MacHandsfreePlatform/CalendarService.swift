@@ -270,6 +270,9 @@ actor CalendarService: CurrentStateValidatedCommandService {
 
     private func listCalendars(in store: EKEventStore) -> JSONValue {
       .object([
+        "default_calendar_id": store.defaultCalendarForNewEvents.map {
+          .string($0.calendarIdentifier)
+        } ?? .null,
         "calendars": .array(
           store.calendars(for: .event).sorted {
             if $0.title == $1.title {

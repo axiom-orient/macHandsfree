@@ -470,6 +470,9 @@ actor RemindersService: CurrentStateValidatedCommandService {
         ])
       }
       return .object([
+        "default_list_id": store.defaultCalendarForNewReminders().map {
+          .string($0.calendarIdentifier)
+        } ?? .null,
         "sources": .array(sources),
         "lists": .array(
           store.calendars(for: .reminder).sorted {
@@ -520,30 +523,21 @@ actor RemindersService: CurrentStateValidatedCommandService {
       try ReminderSnapshot(reminder).json
     }
 
-    private func saveReminderJSON(_ reminder: EKReminder, in store: EKEventStore) throws -> JSONValue {
-      let requested = try reminderContent(reminderJSON(reminder)).encoded()
+    private func saveReminderJSON(
+      _ reminder: EKReminder, in store: EKEventStore, allowImplicitStart: Bool
+    ) throws -> JSONValue {
+      let requested = try reminderJSON(reminder)
       try store.save(reminder, commit: true)
       let observed = try savedReminderJSON(reminder, in: store)
-      guard try reminderContent(observed).encoded() == requested else {
+      guard try ReminderSnapshot.matchesSavedContent(
+        requested: requested, observed: observed, allowImplicitStart: allowImplicitStart)
+      else {
         throw AgentError(
           code: "reminders_post_save_read_failed",
           message: "The observed reminder does not match the requested content",
           details: ["reminder_id": .string(reminder.calendarItemIdentifier)], exitCode: 5)
       }
       return observed
-    }
-
-    private func reminderContent(_ value: JSONValue) throws -> JSONValue {
-      var content = try value.requiredObject()
-      // EventKit assigns identity and completion time. Location names are display metadata.
-      for key in ["id", "completion_date", "list_name", "source_title"] {
-        content.removeValue(forKey: key)
-      }
-      // EventKit may represent a cleared note or absent recurrence as nil after saving.
-      // These are the same empty states, not permission to normalize authored text or dates.
-      if content["notes"] == .string("") { content["notes"] = .null }
-      if content["recurrence"] == .array([]) { content["recurrence"] = .null }
-      return .object(content)
     }
 
     /// Called only after a committed save, inside performMutationEffect's uncertainty boundary.
@@ -864,13 +858,13 @@ actor RemindersService: CurrentStateValidatedCommandService {
           reminder.calendar = list
           reminder.title = title
           changes.apply(to: reminder)
-          return .object(["reminder": try saveReminderJSON(reminder, in: mutationStore)])
+          return .object(["reminder": try saveReminderJSON(reminder, in: mutationStore, allowImplicitStart: object["start"] == nil)])
         }
       case ("reminders.items.update", .item(let reminder, nil)):
         let changes = try ItemChanges(object, current: reminder)
         return try performMutationEffect {
           changes.apply(to: reminder)
-          return .object(["reminder": try saveReminderJSON(reminder, in: mutationStore)])
+          return .object(["reminder": try saveReminderJSON(reminder, in: mutationStore, allowImplicitStart: object["start"] == nil)])
         }
       case ("reminders.items.complete", .item(let reminder, nil)),
         ("reminders.items.reopen", .item(let reminder, nil)):
@@ -881,12 +875,12 @@ actor RemindersService: CurrentStateValidatedCommandService {
         return try performMutationEffect {
           // EventKit maintains completionDate; repeated completion must not rewrite it.
           reminder.isCompleted = completed
-          return .object(["reminder": try saveReminderJSON(reminder, in: mutationStore), "changed": .bool(true)])
+          return .object(["reminder": try saveReminderJSON(reminder, in: mutationStore, allowImplicitStart: object["start"] == nil), "changed": .bool(true)])
         }
       case ("reminders.items.move", .item(let reminder, .some(let destination))):
         return try performMutationEffect {
           reminder.calendar = destination
-          return .object(["reminder": try saveReminderJSON(reminder, in: mutationStore)])
+          return .object(["reminder": try saveReminderJSON(reminder, in: mutationStore, allowImplicitStart: object["start"] == nil)])
         }
       case ("reminders.items.delete", .item(let reminder, nil)):
         let id = reminder.calendarItemIdentifier

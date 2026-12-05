@@ -39,6 +39,42 @@ struct ReminderSnapshot: Sendable, Equatable {
       "priority": .integer(Int64(priority)),
     ])
   }
+
+  /// EventKit may synthesize an omitted start from the due date and omit zero nanoseconds.
+  /// Keep the returned source unchanged; compare only these equivalent native representations.
+  static func matchesSavedContent(
+    requested: JSONValue, observed: JSONValue, allowImplicitStart: Bool
+  ) throws -> Bool {
+    let expected = try comparableContent(requested)
+    var actual = try comparableContent(observed)
+    if allowImplicitStart, expected["start"] == .null,
+      expected["start_components"] == .null, expected["start_is_all_day"] == .null,
+      actual["due"] != nil, actual["due"] != .null,
+      actual["start"] == actual["due"],
+      actual["start_components"] == actual["due_components"],
+      actual["start_is_all_day"] == actual["due_is_all_day"]
+    {
+      actual["start"] = .null
+      actual["start_components"] = .null
+      actual["start_is_all_day"] = .null
+    }
+    return expected == actual
+  }
+
+  private static func comparableContent(_ value: JSONValue) throws -> [String: JSONValue] {
+    var content = try value.requiredObject()
+    for key in ["id", "completion_date", "list_name", "source_title"] { content.removeValue(forKey: key) }
+    if content["notes"] == .string("") { content["notes"] = .null }
+    if content["recurrence"] == .array([]) { content["recurrence"] = .null }
+    for key in ["start_components", "due_components"] {
+      if case .object(var parts) = content[key], parts["nanosecond"] == .null {
+        parts["nanosecond"] = .integer(0)
+        content[key] = .object(parts)
+      }
+    }
+    return content
+  }
+
 }
 
 private func allDayValue(_ components: DateComponents?) -> JSONValue {
