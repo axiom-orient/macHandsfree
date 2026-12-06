@@ -40,7 +40,7 @@ let package = Package(
     .package(url: "https://github.com/apple/swift-crypto.git", from: "3.0.0"),
     .package(
       url: "https://github.com/axiom-orient/swiftMcp.git",
-      revision: "25b504306a2506f9171076ef0522e56ad7929c3f"
+      revision: "75eed2e7989f24a1cf23224582563e4d4f6e5c46"
     ),
     .package(url: "https://github.com/mattt/Madrid.git", exact: "0.4.0"),
     .package(
