@@ -55,7 +55,7 @@ Swift 호스트는 `MacHandsfreeRuntime`의 `MacHandsfreeClient`를 사용합니
 
 ## MCP 연결
 
-실행 명령은 `/absolute/path/mac-handsfree mcp serve`입니다. 제품 출력만 stdout에 쓰며 진단은 stderr에 씁니다. 원본 [SwiftMcp 0.4.1의 commit](https://github.com/axiom-orient/swiftMcp/commit/25b504306a2506f9171076ef0522e56ad7929c3f)을 고정해 사용합니다. MCP wire/schema를 제품에서 fork하지 않습니다.
+실행 명령은 `/absolute/path/mac-handsfree mcp serve`입니다. 제품 출력만 stdout에 쓰며 진단은 stderr에 씁니다. SEMI와 같은 검증된 원본 [SwiftMcp commit](https://github.com/axiom-orient/swiftMcp/commit/75eed2e7989f24a1cf23224582563e4d4f6e5c46)을 고정해 사용합니다. MCP wire/schema를 제품에서 fork하지 않습니다.
 
 이 pin이 지원하는 프로토콜은 **2026-07-28**입니다. 이전 initialize 기반 클라이언트가 자동 호환된다고 가정하면 안 됩니다. 요청마다 아래 `_meta`가 필요합니다. 결과는 `structuredContent`의 제품 envelope에서 읽으며 업무 오류는 `isError=true`로 전달합니다. 도구 이름은 command ID의 `.`을 `_`로 바꾸고 mutation에는 `_plan` / `_execute`를 붙입니다.
 
@@ -101,7 +101,7 @@ MCP 취소나 EOF는 이미 발생한 효과를 되돌리지 않습니다. 서�
 | [기본 Calendar](https://developer.apple.com/documentation/eventkit/ekeventstore/defaultcalendarfornewevents), [기본 Reminders](https://developer.apple.com/documentation/eventkit/ekeventstore/defaultcalendarfornewreminders()) | 임의 첫 번째 목록 대신 native default ID를 응답에 추가. 목적지는 여전히 정확한 ID로 계획. |
 | [EventKit 재조회](https://developer.apple.com/documentation/eventkit/retrieving-events-and-reminders), [변경 알림](https://developer.apple.com/documentation/foundation/nsnotification/name-swift.struct/ekeventstorechanged), [취소](https://developer.apple.com/documentation/eventkit/ekeventstore/cancelfetchrequest(_:)) | stale 객체 refresh와 호출별 store 소유 유지. cancelFetchRequest가 callback을 생략하는 계약을 고려해 기존 drain 유지. |
 | [MCP tools](https://modelcontextprotocol.io/specification/2026-07-28/server/tools), [취소](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/cancellation), [stdio](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio) | 2026-07-28 per-request metadata, 결정적 discovery, structuredContent, 취소 후 receipt를 실제 wire로 검증. |
-| [SwiftMcp 현재 HEAD 비교](https://github.com/axiom-orient/swiftMcp/compare/25b504306a2506f9171076ef0522e56ad7929c3f...87e5fb83b9fba0576c68d9d7c1dbd848390bfcf7) | 현재 HEAD `87e5fb8`, 최신 release 0.4.2. 이후 변경이 메타데이터와 사용하지 않는 MCPXcode에 한정돼 기존 0.4.1 pin 유지. |
+| [SwiftMcp 고정 commit](https://github.com/axiom-orient/swiftMcp/commit/75eed2e7989f24a1cf23224582563e4d4f6e5c46) | 검증된 `75eed2e` 원본의 wire/schema와 2026-07-28 요청 규약을 재사용. 기존 기본 동작은 유지하며 client의 단일 실행·terminal 알림·stderr·queue 옵션은 명시적으로 선택할 때만 적용. |
 | [Subprocess 1.0.1](https://github.com/swiftlang/swift-subprocess/releases/tag/1.0.1), [1.0.2](https://github.com/swiftlang/swift-subprocess/releases/tag/1.0.2) | 실제 사용하는 `.sequence`의 조기 종료 FD 누수와 descriptor 상속 race 수정이 있어 1.0.0 → 1.0.2 (`dbe21bd`) 갱신. |
 | [공식 Swift MCP SDK 0.12.1](https://github.com/modelcontextprotocol/swift-sdk/releases/tag/0.12.1) | 공개 README의 지원 프로토콜이 2025-11-25인 점 확인. SDK 교체로 2026 wire 호환성이 생긴다고 추정하지 않음. |
 | [apple-reminders-mcp `ba15147`](https://github.com/augustodoregofranke/apple-reminders-mcp/blob/ba15147310d38607ff5a204c573cc36083b6bfe5/helper/EventKitReminders.swift), [macos-mcp `ab3922a`](https://github.com/krmj22/macos-mcp/blob/ab3922ae08f28699c9685d1bd6df3ff776b8d9db/src/swift/EventKitCLI.swift) | 실제 EventKit 날짜 변환·전역 store·알림 변경 코드를 비교. 날짜 formatter 예제만으로 저장 동등성을 보장하지 않고 자체 재현·회귀 검증 사용. |
